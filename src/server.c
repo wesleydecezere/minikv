@@ -64,6 +64,7 @@ void server_shutdown(server_t *self)
        e encerrar a thread de log, mesmo que ela esteja bloqueada esperando
        registros. */
 
+
     /* Encerra a thread de snapshot. */
     snapshot_stop(&self->snapshot);
 
