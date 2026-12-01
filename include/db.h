@@ -13,6 +13,21 @@
     #include "wal.h"
 
     /**
+     * @brief Trava leitores/escritores de uma partição, com atendimento por
+     * ordem de chegada: cada thread pega uma senha e só entra na sua vez.
+     * Leitores consecutivos na fila entram juntos.
+     */
+    typedef struct partition
+    {
+        pthread_mutex_t mutex;     /* protege os campos abaixo                 */
+        pthread_cond_t turn;       /* espera pela vez e pela trava livre       */
+        unsigned long next_ticket; /* próxima senha a distribuir               */
+        unsigned long serving;     /* senha que pode entrar agora              */
+        unsigned int readers;      /* leitores dentro                          */
+        int writer;                /* há um escritor dentro?                   */
+    } partition_t;
+
+    /**
      * @brief O banco de dados.
      */
     typedef struct db
@@ -23,9 +38,7 @@
         /* TODO: Adicione aqui os atributos que achar necessários para implementar o
         comportamento do banco. Esses atributos deverão ser usados pelas funções
         do banco. */
-        pthread_rwlock_t* rwlock;
-        pthread_mutex_t* sslock;
-        
+        partition_t *partitions; /* Uma trava por partição. */
     } db_t;
 
     /*============================================================================*
@@ -115,5 +128,37 @@
      * ATENÇÃO: Insira aqui funções que você quiser adicionar à interface para    *
      * serem usadas em arquivos que incluem esse header.                          *
      *============================================================================*/
+
+    /**
+     * @brief Inicializa a trava de uma partição.
+     */
+    extern void partition_init(partition_t *self);
+
+    /**
+     * @brief Finaliza a trava de uma partição.
+     */
+    extern void partition_finalize(partition_t *self);
+
+    /**
+     * @brief Entra como leitor, na ordem de chegada. Espera enquanto houver um
+     * escritor dentro.
+     */
+    extern void partition_read_lock(partition_t *self);
+
+    /**
+     * @brief Sai como leitor.
+     */
+    extern void partition_read_unlock(partition_t *self);
+
+    /**
+     * @brief Entra como escritor, na ordem de chegada. Espera até a partição
+     * ficar livre.
+     */
+    extern void partition_write_lock(partition_t *self);
+
+    /**
+     * @brief Sai como escritor.
+     */
+    extern void partition_write_unlock(partition_t *self);
 
 #endif /*__DB_H__*/

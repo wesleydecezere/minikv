@@ -11,9 +11,74 @@
 #include <stdlib.h>
 #include "db.h"
 
+/*============================================================================*
+ * Trava de partição                                                          *
+ *============================================================================*/
+
+void partition_init(partition_t *self)
+{
+    pthread_mutex_init(&self->mutex, NULL);
+    pthread_cond_init(&self->turn, NULL);
+    self->next_ticket = 0;
+    self->serving = 0;
+    self->readers = 0;
+    self->writer = 0;
+}
+
+void partition_finalize(partition_t *self)
+{
+    pthread_cond_destroy(&self->turn);
+    pthread_mutex_destroy(&self->mutex);
+}
+
+void partition_read_lock(partition_t *self)
+{
+    pthread_mutex_lock(&self->mutex);
+    unsigned long ticket = self->next_ticket++;
+    while (ticket != self->serving || self->writer)
+        pthread_cond_wait(&self->turn, &self->mutex);
+    self->readers++;
+    self->serving++;
+    /* Se o próximo da fila também for leitor, ele pode entrar junto. */
+    pthread_cond_broadcast(&self->turn);
+    pthread_mutex_unlock(&self->mutex);
+}
+
+void partition_read_unlock(partition_t *self)
+{
+    pthread_mutex_lock(&self->mutex);
+    self->readers--;
+    if (self->readers == 0)
+        pthread_cond_broadcast(&self->turn);
+    pthread_mutex_unlock(&self->mutex);
+}
+
+void partition_write_lock(partition_t *self)
+{
+    pthread_mutex_lock(&self->mutex);
+    unsigned long ticket = self->next_ticket++;
+    while (ticket != self->serving || self->writer || self->readers > 0)
+        pthread_cond_wait(&self->turn, &self->mutex);
+    self->writer = 1;
+    /* O próximo da fila só entra quando o escritor sair: o aviso vem no unlock. */
+    self->serving++;
+    pthread_mutex_unlock(&self->mutex);
+}
+
+void partition_write_unlock(partition_t *self)
+{
+    pthread_mutex_lock(&self->mutex);
+    self->writer = 0;
+    pthread_cond_broadcast(&self->turn);
+    pthread_mutex_unlock(&self->mutex);
+}
+
+/*============================================================================*
+ * Banco                                                                      *
+ *============================================================================*/
+
 void db_init(db_t *self, wal_t *wal)
 {
-
     /* Cria as contas (NÃO ALTERE!). */
     char key[KEY_LEN];
     self->wal = wal;
@@ -23,26 +88,18 @@ void db_init(db_t *self, wal_t *wal)
         table_insert(&self->table, key, INITIAL_BALANCE);
     }
 
-    self->rwlock = malloc((size_t) config.partitions * sizeof *self->rwlock);
-    self->sslock = malloc((size_t) config.partitions * sizeof *self->sslock);
-
-    for (int i = 0; i < config.partitions; i++) {
-        pthread_rwlock_init(&self->rwlock[i], NULL);
-        pthread_mutex_init(&self->sslock[i], NULL);        
-    }
+    self->partitions = malloc(config.partitions * sizeof(partition_t));
+    for (unsigned int i = 0; i < config.partitions; i++)
+        partition_init(&self->partitions[i]);
 
     plog("[db] Initialized\n");
 }
 
 void db_finalize(db_t *self)
 {
-    /* TODO: Adicionar código aqui se necessário! */
-    for (int i = 0; i < config.partitions; i++) {
-      pthread_rwlock_destroy(&self->rwlock[i]);
-      pthread_mutex_destroy(&self->sslock[i]);
-    }
-    free(self->rwlock);
-    free(self->sslock);
+    for (unsigned int i = 0; i < config.partitions; i++)
+        partition_finalize(&self->partitions[i]);
+    free(self->partitions);
 
     table_finalize(&self->table);
     plog("[db] Finalized\n");
@@ -50,62 +107,53 @@ void db_finalize(db_t *self)
 
 void db_acquire_read(db_t *self, const char *key)
 {
-    unsigned int i = db_partition_of(self, key);
-    pthread_rwlock_rdlock(&self->rwlock[i]);
+    partition_read_lock(&self->partitions[db_partition_of(self, key)]);
 }
 
 void db_release_read(db_t *self, const char *key)
 {
-    unsigned int i = db_partition_of(self, key);
-    pthread_rwlock_unlock(&self->rwlock[i]);
+    partition_read_unlock(&self->partitions[db_partition_of(self, key)]);
 }
 
 void db_acquire_pair(db_t *self, const char *from, const char *to)
 {
-    unsigned int i_from = db_partition_of(self, from);
-    unsigned int i_to = db_partition_of(self, to);
-    
-    unsigned int i_max, i_min;
-    if (i_from > i_to) {
-      i_max = i_from;
-      i_min = i_to;
-    } else {
-      i_max = i_to;
-      i_min = i_from;
-    }
-    
-    pthread_rwlock_wrlock(&self->rwlock[i_min]);
-    if (i_from != i_to) pthread_rwlock_wrlock(&self->rwlock[i_max]);
+    unsigned int a = db_partition_of(self, from);
+    unsigned int b = db_partition_of(self, to);
 
-    pthread_mutex_lock(&self->sslock[0]);
+    /* Todos travam em ordem crescente de partição, o que evita deadlock. */
+    if (a > b) {
+        unsigned int tmp = a;
+        a = b;
+        b = tmp;
+    }
+    partition_write_lock(&self->partitions[a]);
+    if (b != a)
+        partition_write_lock(&self->partitions[b]);
 }
 
 void db_release_pair(db_t *self, const char *from, const char *to)
 {
-    unsigned int i_from = db_partition_of(self, from);
-    unsigned int i_to = db_partition_of(self, to);
-    
-    pthread_rwlock_unlock(&self->rwlock[i_from]);
-    if (i_from != i_to) pthread_rwlock_unlock(&self->rwlock[i_to]);
-    pthread_mutex_unlock(&self->sslock[0]);
+    unsigned int a = db_partition_of(self, from);
+    unsigned int b = db_partition_of(self, to);
+
+    partition_write_unlock(&self->partitions[a]);
+    if (b != a)
+        partition_write_unlock(&self->partitions[b]);
 }
 
 void db_snapshot_begin(db_t *self)
 {
-/*    int partition_size = config.accounts / config.partitions;
-    char key[KEY_LEN];
-
-    for (int i = 0; i < config.partitions; i += partition_size) {
-      account_key(i, key);
-      db_acquire_read(self, key);
-    }
-*/
-    pthread_mutex_lock(&self->sslock[0]);
+    /* Entra como leitor em todas as partições, na mesma ordem das
+       transferências: as consultas continuam, e nenhuma transferência fica
+       pela metade nem começa até db_snapshot_end(). */
+    for (unsigned int i = 0; i < config.partitions; i++)
+        partition_read_lock(&self->partitions[i]);
 }
 
 void db_snapshot_end(db_t *self)
 {
-    pthread_mutex_unlock(&self->sslock[0]);
+    for (unsigned int i = 0; i < config.partitions; i++)
+        partition_read_unlock(&self->partitions[i]);
 }
 
 /* --------------------------------------------------------- */
@@ -128,6 +176,7 @@ int db_get(db_t *self, const char *key)
 long db_transfer(db_t *self, const char *from, const char *to, int amount)
 {
     long lsn = -1;
+
     /* Trava as duas contas e, se houver saldo, transfere e registra no log. */
     db_acquire_pair(self, from, to);
     if (table_get(&self->table, from) >= amount) {
