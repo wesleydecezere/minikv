@@ -63,7 +63,7 @@ void server_shutdown(server_t *self)
     /* TODO: Garantir que todos os registros pendentes foram gravados em disco
        e encerrar a thread de log, mesmo que ela esteja bloqueada esperando
        registros. */
-
+    wal_stop(self->wal);
 
     /* Encerra a thread de snapshot. */
     snapshot_stop(&self->snapshot);
