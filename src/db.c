@@ -11,10 +11,6 @@
 #include <stdlib.h>
 #include "db.h"
 
-/*============================================================================*
- * Trava de partição                                                          *
- *============================================================================*/
-
 void partition_init(partition_t *self)
 {
     pthread_mutex_init(&self->mutex, NULL);
@@ -39,7 +35,6 @@ void partition_read_lock(partition_t *self)
         pthread_cond_wait(&self->turn, &self->mutex);
     self->readers++;
     self->serving++;
-    /* Se o próximo da fila também for leitor, ele pode entrar junto. */
     pthread_cond_broadcast(&self->turn);
     pthread_mutex_unlock(&self->mutex);
 }
@@ -60,7 +55,6 @@ void partition_write_lock(partition_t *self)
     while (ticket != self->serving || self->writer || self->readers > 0)
         pthread_cond_wait(&self->turn, &self->mutex);
     self->writer = 1;
-    /* O próximo da fila só entra quando o escritor sair: o aviso vem no unlock. */
     self->serving++;
     pthread_mutex_unlock(&self->mutex);
 }
@@ -72,10 +66,6 @@ void partition_write_unlock(partition_t *self)
     pthread_cond_broadcast(&self->turn);
     pthread_mutex_unlock(&self->mutex);
 }
-
-/*============================================================================*
- * Banco                                                                      *
- *============================================================================*/
 
 void db_init(db_t *self, wal_t *wal)
 {
@@ -120,7 +110,6 @@ void db_acquire_pair(db_t *self, const char *from, const char *to)
     unsigned int a = db_partition_of(self, from);
     unsigned int b = db_partition_of(self, to);
 
-    /* Todos travam em ordem crescente de partição, o que evita deadlock. */
     if (a > b) {
         unsigned int tmp = a;
         a = b;
@@ -143,9 +132,6 @@ void db_release_pair(db_t *self, const char *from, const char *to)
 
 void db_snapshot_begin(db_t *self)
 {
-    /* Entra como leitor em todas as partições, na mesma ordem das
-       transferências: as consultas continuam, e nenhuma transferência fica
-       pela metade nem começa até db_snapshot_end(). */
     for (unsigned int i = 0; i < config.partitions; i++)
         partition_read_lock(&self->partitions[i]);
 }

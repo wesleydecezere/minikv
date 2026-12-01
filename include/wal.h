@@ -18,14 +18,14 @@
     typedef struct wal
     {
         disk_t *disk; /* Referência para o disco. */
-        
+
         /* TODO: Adicione aqui os atributos que achar necessários para implementar o
         comportamento do log. Esses atributos deverão ser usados pelas funções
         do log. */
-        pthread_mutex_t mutex; /* protege buffer, count, next_lsn e stop */
-        sem_t slots;           /* posições livres no buffer (começa em B) */
-        sem_t has_records;     /* acorda a thread de log */
-        sem_t *durable;        /* um semáforo por LSN */
+        pthread_mutex_t mutex;
+        sem_t slots;
+        sem_t has_records;
+        sem_t *durable;
         log_record_t *buffer;
         unsigned int count;
         long next_lsn;
@@ -86,12 +86,6 @@
      * serem usadas em arquivos que incluem esse header.                          *
      *============================================================================*/
 
-    /**
-     * @brief Pede o encerramento da thread de log. Ela termina depois de gravar
-     * os registros que ainda estiverem no buffer.
-     *
-     * @param self O log.
-     */
     extern void wal_stop(wal_t *self);
 
 #endif /*__WAL_H__*/
